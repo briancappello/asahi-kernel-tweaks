@@ -1,0 +1,11 @@
+diff --git a/arch/arm64/boot/dts/apple/t6034-dcp.dtsi b/arch/arm64/boot/dts/apple/t6034-dcp.dtsi
+index 27de08adf..89145b364 100644
+--- a/arch/arm64/boot/dts/apple/t6034-dcp.dtsi
++++ b/arch/arm64/boot/dts/apple/t6034-dcp.dtsi
+@@ -25,4 +25,6 @@ &pmp {
+ 
+ &pmp_report {
+ 	compatible = "apple,t6034-pmp-v2-report", "apple,t6020-pmp-v2-report";
++	/* SOC/fabric state 2 (class 0x21), DCS state 4 (class 0x25) on CPU/GPU demand. */
++	apple,cpu-memory-floor = <0x21 2 0x25 4>;
+ };

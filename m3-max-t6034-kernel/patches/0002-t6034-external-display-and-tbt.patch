@@ -1,0 +1,509 @@
+diff --git a/arch/arm64/boot/dts/apple/t6034-dcpext.dtsi b/arch/arm64/boot/dts/apple/t6034-dcpext.dtsi
+new file mode 100644
+index 000000000..67c1064c7
+--- /dev/null
++++ b/arch/arm64/boot/dts/apple/t6034-dcpext.dtsi
+@@ -0,0 +1,306 @@
++// SPDX-License-Identifier: GPL-2.0+ OR MIT
++/*
++ * T6034 external display processors dcpext0 and dcpext1.
++ *
++ * The J516M ADT places dcpext0 0x8000_0000 below the panel's DCP block
++ * (coprocessor 0x3_06c0_0000, mailbox 0x3_06c0_8000, firmware DART
++ * 0x3_0530_c000, display DART 0x3_0530_4000, IRQ 1047) and dcpext1 at
++ * 0x4_4ac0_0000 (mailbox 0x4_4ac0_8000, firmware DART 0x4_4930_c000,
++ * display DART 0x4_4930_4000, IRQ 1083). Their preloaded 14.7 firmware is
++ * the panel's image (F493F03E-...), and their nubs share the T6030 dcpext
++ * four-segment layout, so they run on the T6030 dcpext handoff protocol:
++ * compatible falls back to apple,t6030-dcpext.
++ *
++ * Power: as for the panel, dispextN_fe is the child of dispextN_cpu on
++ * T6031/T6034, so each processor holds the front end (and with it all three
++ * states); its DART and mailbox hold dispextN_cpu, which is what Aura's
++ * display DART handoff and the display gate check.
++ *
++ * The stub display DARTs (iommu@305304000, iommu@449304000) and stub piodma
++ * subnodes from t6031-dieX.dtsi are removed so Aura can publish the live
++ * inherited display DARTs cleanly when armed.
++ *
++ * Every external display node stays disabled. Aura describes the firmware
++ * memory and display DARTs only with chosen.aurora,t6034-dcpext=1 /
++ * aurora,t6034-dispext=1 (or legacy asahi,t6034-*), and the display gate
++ * enables the nodes only when those markers are present.
++ */
++
++/ {
++	aliases {
++		dcpext0 = &dcpext0;
++		dcpext1 = &dcpext1;
++	};
++};
++
++&soc {
++	/* Aura creates these with the inherited page tables on dispext handoff. */
++	/delete-node/ iommu@305304000;
++	/delete-node/ iommu@449304000;
++};
++
++&dcpext0_dart {
++	#iommu-cells = <1>;
++	apple,dma-range = <0x100 0x0 0x10 0x0>;
++	/* Override t6031-dcp.dtsi: T6030-protocol handoff checks dispext0_cpu. */
++	power-domains = <&ps_dispext0_cpu>;
++};
++
++&dcpext0_mbox {
++	power-domains = <&ps_dispext0_cpu>;
++};
++
++&dcpext1_dart {
++	#iommu-cells = <1>;
++	apple,dma-range = <0x100 0x0 0x10 0x0>;
++	power-domains = <&ps_dispext1_cpu>;
++};
++
++&dcpext1_mbox {
++	power-domains = <&ps_dispext1_cpu>;
++};
++
++&atcphy0_xbar {
++	status = "okay";
++};
++
++&atcphy1_xbar {
++	status = "okay";
++};
++
++&atcphy2_xbar {
++	status = "okay";
++};
++
++&atcphy3_xbar {
++	status = "okay";
++};
++
++/*
++ * ATC3 has no USB consumer that would hold its common block on, so across
++ * system sleep it would power down and lose the HDMI PHY state.
++ */
++&ps_atc3_common {
++	apple,always-on;
++};
++
++&dcpext0 {
++	compatible = "apple,t6034-dcpext", "apple,t6030-dcpext", "apple,dcpext";
++	reg = <0x3 0x06c00000 0x0 0x4000>;
++	reg-names = "coproc";
++	iommus = <&dcpext0_dart 5>;
++	power-domains = <&ps_dispext0_fe>;
++	resets = <&ps_dispext0_cpu>;
++	/delete-property/ clocks;
++	/delete-property/ apple,bw-scratch;
++	/delete-property/ apple,iomfb-surfaces;
++	/*
++	 * The gate sets this too; naming it here gives the entry the phandle
++	 * the gate requires (dtc emits one only if referenced).
++	 */
++	apple,pmp-report = <&pmp_report_dispext0>;
++	phys = <&atcphy0 PHY_TYPE_DP>, <&atcphy1 PHY_TYPE_DP>,
++	       <&atcphy2 PHY_TYPE_DP>;
++	phy-names = "typec0", "typec1", "typec2";
++	mux-controls = <&atcphy0_xbar 0>, <&atcphy1_xbar 0>,
++		       <&atcphy2_xbar 0>,
++		       <&atcphy0_xbar 1>, <&atcphy0_xbar 2>,
++		       <&atcphy1_xbar 1>, <&atcphy1_xbar 2>,
++		       <&atcphy2_xbar 1>, <&atcphy2_xbar 2>;
++	mux-control-names = "typec0", "typec1", "typec2",
++			    "typec0-dpin0", "typec0-dpin1",
++			    "typec1-dpin0", "typec1-dpin1",
++			    "typec2-dpin0", "typec2-dpin1";
++	apple,connector-type = "USB-C";
++	apple,dcp-index = <1>;
++	apple,typec-dptx-phys = <0 1 2>;
++	apple,typec-mux-indices = <0 0 0>;
++	status = "disabled";
++
++	/delete-node/ piodma;
++
++	/* Enabled together with the processor by the display gate. */
++	typec-routes {
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		route@0 {
++			reg = <0>;
++			mode-switch;
++			status = "disabled";
++
++			port {
++				dcpext0_typec0: endpoint {
++					remote-endpoint = <&typec0_dcpext0>;
++				};
++			};
++		};
++
++		route@1 {
++			reg = <1>;
++			mode-switch;
++			status = "disabled";
++
++			port {
++				dcpext0_typec1: endpoint {
++					remote-endpoint = <&typec1_dcpext0>;
++				};
++			};
++		};
++
++		route@2 {
++			reg = <2>;
++			mode-switch;
++			status = "disabled";
++
++			port {
++				dcpext0_typec2: endpoint {
++					remote-endpoint = <&typec2_dcpext0>;
++				};
++			};
++		};
++	};
++};
++
++&dcpext1 {
++	compatible = "apple,t6034-dcpext", "apple,t6030-dcpext", "apple,dcpext";
++	reg = <0x4 0x4ac00000 0x0 0x4000>;
++	reg-names = "coproc";
++	iommus = <&dcpext1_dart 5>;
++	power-domains = <&ps_dispext1_fe>;
++	resets = <&ps_dispext1_cpu>;
++	/delete-property/ clocks;
++	/delete-property/ apple,bw-scratch;
++	/delete-property/ apple,iomfb-surfaces;
++	apple,pmp-report = <&pmp_report_dispext1>;
++	phys = <&atcphy0 PHY_TYPE_DP>, <&atcphy1 PHY_TYPE_DP>,
++	       <&atcphy2 PHY_TYPE_DP>;
++	phy-names = "typec0", "typec1", "typec2";
++	mux-controls = <&atcphy0_xbar 0>, <&atcphy1_xbar 0>,
++		       <&atcphy2_xbar 0>,
++		       <&atcphy0_xbar 1>, <&atcphy0_xbar 2>,
++		       <&atcphy1_xbar 1>, <&atcphy1_xbar 2>,
++		       <&atcphy2_xbar 1>, <&atcphy2_xbar 2>;
++	mux-control-names = "typec0", "typec1", "typec2",
++			    "typec0-dpin0", "typec0-dpin1",
++			    "typec1-dpin0", "typec1-dpin1",
++			    "typec2-dpin0", "typec2-dpin1";
++	apple,connector-type = "USB-C";
++	apple,dcp-index = <2>;
++	apple,typec-dptx-phys = <0 1 2>;
++	apple,typec-mux-indices = <2 2 2>;
++	status = "disabled";
++
++	/delete-node/ piodma;
++
++	/* Enabled together with the processor by the display gate. */
++	typec-routes {
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		route@0 {
++			reg = <0>;
++			mode-switch;
++			status = "disabled";
++
++			port {
++				dcpext1_typec0: endpoint {
++					remote-endpoint = <&typec0_dcpext1>;
++				};
++			};
++		};
++
++		route@1 {
++			reg = <1>;
++			mode-switch;
++			status = "disabled";
++
++			port {
++				dcpext1_typec1: endpoint {
++					remote-endpoint = <&typec1_dcpext1>;
++				};
++			};
++		};
++
++		route@2 {
++			reg = <2>;
++			mode-switch;
++			status = "disabled";
++
++			port {
++				dcpext1_typec2: endpoint {
++					remote-endpoint = <&typec2_dcpext1>;
++				};
++			};
++		};
++	};
++};
++
++/* The driver waits for the PMP to acknowledge these requests before RUN. */
++&pmp_report_dispext0 {
++	apple,always-on;
++};
++
++&pmp_report_dispext1 {
++	apple,always-on;
++};
++
++&typec0 {
++	ports {
++		port@3 {
++			reg = <3>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			typec0_dcpext0: endpoint@0 {
++				reg = <0>;
++				remote-endpoint = <&dcpext0_typec0>;
++			};
++
++			typec0_dcpext1: endpoint@1 {
++				reg = <1>;
++				remote-endpoint = <&dcpext1_typec0>;
++			};
++		};
++	};
++};
++
++&typec1 {
++	ports {
++		port@3 {
++			reg = <3>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			typec1_dcpext0: endpoint@0 {
++				reg = <0>;
++				remote-endpoint = <&dcpext0_typec1>;
++			};
++
++			typec1_dcpext1: endpoint@1 {
++				reg = <1>;
++				remote-endpoint = <&dcpext1_typec1>;
++			};
++		};
++	};
++};
++
++&typec2 {
++	ports {
++		port@3 {
++			reg = <3>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			typec2_dcpext0: endpoint@0 {
++				reg = <0>;
++				remote-endpoint = <&dcpext0_typec2>;
++			};
++
++			typec2_dcpext1: endpoint@1 {
++				reg = <1>;
++				remote-endpoint = <&dcpext1_typec2>;
++			};
++		};
++	};
++};
+diff --git a/arch/arm64/boot/dts/apple/t6034-j514m.dts b/arch/arm64/boot/dts/apple/t6034-j514m.dts
+index 516e46622..0842afed9 100644
+--- a/arch/arm64/boot/dts/apple/t6034-j514m.dts
++++ b/arch/arm64/boot/dts/apple/t6034-j514m.dts
+@@ -16,12 +16,17 @@
+ #include "t6031-j514-j516-sleep.dtsi"
+ #include "qspi-nvram.dtsi"
+ #include "t6031-spi1-nvram.dtsi"
++#include "t6034-dcpext.dtsi"
+ #include "t6031-hdmi.dtsi"
+ 
+ / {
+ 	compatible = "apple,j514m", "apple,t6034", "apple,arm-platform";
+ 	model = "Apple MacBook Pro (14-inch, M3 Max, 14 CPU cores, Nov 2023)";
+ 
++	chosen {
++		aurora,t6034-dispext = "1";
++	};
++
+ 	aliases {
+ 		sep = &sep;
+ 	};
+diff --git a/arch/arm64/boot/dts/apple/t6034-j516m.dts b/arch/arm64/boot/dts/apple/t6034-j516m.dts
+index a3f51ea8c..6ff5d72cc 100644
+--- a/arch/arm64/boot/dts/apple/t6034-j516m.dts
++++ b/arch/arm64/boot/dts/apple/t6034-j516m.dts
+@@ -16,12 +16,17 @@
+ #include "t6031-j514-j516-sleep.dtsi"
+ #include "qspi-nvram.dtsi"
+ #include "t6031-spi1-nvram.dtsi"
++#include "t6034-dcpext.dtsi"
+ #include "t6031-hdmi.dtsi"
+ 
+ / {
+ 	compatible = "apple,j516m", "apple,t6034", "apple,arm-platform";
+ 	model = "Apple MacBook Pro (16-inch, M3 Max, 14 CPU cores, Nov 2023)";
+ 
++	chosen {
++		aurora,t6034-dispext = "1";
++	};
++
+ 	aliases {
+ 		sep = &sep;
+ 	};
+diff --git a/drivers/mux/apple-display-crossbar.c b/drivers/mux/apple-display-crossbar.c
+index 556116c13..39a017521 100644
+--- a/drivers/mux/apple-display-crossbar.c
++++ b/drivers/mux/apple-display-crossbar.c
+@@ -1989,7 +1989,7 @@ static int apple_dpxbar_probe(struct platform_device *pdev)
+ 		if (ret)
+ 			return dev_err_probe(dev, ret, "cannot power crossbar controls\n");
+ 	}
+-	dpxbar->t6030_dpin = hw->t6030_flow;
++	dpxbar->t6030_dpin = hw->t6030_flow || apple_dp_tunnel_m3_soc();
+ 	dpxbar->regs = devm_platform_ioremap_resource(pdev, 0);
+ 	if (IS_ERR(dpxbar->regs))
+ 		return PTR_ERR(dpxbar->regs);
+diff --git a/drivers/soc/apple/display-gate.c b/drivers/soc/apple/display-gate.c
+index d7e1ee478..9dacf369b 100644
+--- a/drivers/soc/apple/display-gate.c
++++ b/drivers/soc/apple/display-gate.c
+@@ -352,6 +352,13 @@ static const struct gate_soc gate_t6034 __initconst = {
+ 	.pmp_ps_any_pmgr = true,
+ 	.describe = true,
+ 	.fw_uuids = "t6034-fw-uuids",
++	/*
++	 * dcpext0/1 on the T6030 handoff protocol (markers
++	 * apple,t6030-dcpext-memory-ready / -dispext-handoff from Aura with
++	 * chosen.aurora,t6034-dcpext / -dispext, or legacy asahi,t6034-*).
++	 * Without them they stay off.
++	 */
++	.dcpext = true,
+ };
+ 
+ static void __init gate_t6041_run(void);
+diff --git a/drivers/thunderbolt/apple-dpin-state.c b/drivers/thunderbolt/apple-dpin-state.c
+index 54e845810..3788902b7 100644
+--- a/drivers/thunderbolt/apple-dpin-state.c
++++ b/drivers/thunderbolt/apple-dpin-state.c
+@@ -51,6 +51,19 @@ const struct apple_dpin_policy apple_dpin_m3 = {
+ 	.host_policy = TB_HOST_DP_NOTIFY,
+ };
+ 
++/*
++ * M3 Max (T6031/T6034): the T6030 flow, without bandwidth allocation mode.
++ * Its DCP DPTX firmware never requests bandwidth through the DP IN adapter, so
++ * an allocation-mode tunnel carries none and the sink drops the stream right
++ * after the mode set.
++ */
++const struct apple_dpin_policy apple_dpin_m3_max = {
++	.flow = APPLE_DPIN_CHANGED,
++	.capacity_retry = true,
++	.defer_new_bringup = true,
++	.host_policy = TB_HOST_DP_NOTIFY | TB_HOST_DP_NO_BW_ALLOC,
++};
++
+ /*
+  * M4 (T8132): the M3 flow. The DP IN handshake is the t8103 one, which
+  * writes only DPTX_INACTIVE (+0x0c bit 0) and polls its ACK (+0x10 bit 0),
+diff --git a/drivers/thunderbolt/apple-dpin-state.h b/drivers/thunderbolt/apple-dpin-state.h
+index a9585aa77..c75d219e6 100644
+--- a/drivers/thunderbolt/apple-dpin-state.h
++++ b/drivers/thunderbolt/apple-dpin-state.h
+@@ -33,6 +33,7 @@ extern const struct apple_dpin_policy apple_dpin_m1;
+ extern const struct apple_dpin_policy apple_dpin_m1_shared_rate;
+ extern const struct apple_dpin_policy apple_dpin_m2;
+ extern const struct apple_dpin_policy apple_dpin_m3;
++extern const struct apple_dpin_policy apple_dpin_m3_max;
+ extern const struct apple_dpin_policy apple_dpin_m4;
+ extern const struct apple_dpin_policy apple_dpin_m5;
+ 
+diff --git a/drivers/thunderbolt/apple.c b/drivers/thunderbolt/apple.c
+index 6bdf1c488..064f677d5 100644
+--- a/drivers/thunderbolt/apple.c
++++ b/drivers/thunderbolt/apple.c
+@@ -220,6 +220,23 @@ static const struct apple_cio_hw apple_cio_t6030_hw = {
+ 	.dp = &apple_dpin_m3,
+ };
+ 
++/*
++ * T6031/T6034 (M3 Max): matches T6030 ACIO hardware (including MxWrap in 7.4),
++ * with the M3 Max DP IN policy (no bandwidth allocation mode for 14.7 DPTX).
++ */
++static const struct apple_cio_hw apple_cio_t6031_hw = {
++	.mxwrap = true,
++	.lstx_explicit = true,
++	.strict_fw_ready = true,
++	.sleep_removes_domains = true,
++	.restart_on_wake = true,
++	.phy_shared_with_dwc3 = true,
++	.stop_at_reboot = true,
++	.sleep_router_on_stop = true,
++	.sleep_displays_first = true,
++	.dp = &apple_dpin_m3_max,
++};
++
+ /*
+  * T8132 has the T6030 ACIO layout and MxWrap CPU block, but the CIO reconfig
+  * already starts the CPU from its preloaded SRAM: RUN is never written. LSTX
+@@ -5964,7 +5981,7 @@ static const struct of_device_id apple_acio_match[] = {
+ 	},
+ 	{
+ 		.compatible = "apple,t6031-usb4-acio",
+-		.data = &apple_cio_t6030_hw,
++		.data = &apple_cio_t6031_hw,
+ 	},
+ 	{
+ 		.compatible = "apple,t8112-usb4-acio",
+diff --git a/drivers/thunderbolt/nhi.h b/drivers/thunderbolt/nhi.h
+index 0def7bd6d..26222ebd8 100644
+--- a/drivers/thunderbolt/nhi.h
++++ b/drivers/thunderbolt/nhi.h
+@@ -335,6 +335,8 @@ struct tb_nhi_ops {
+  * tunnel always offers HBR2 at most.
+  */
+ #define TB_HOST_DP_SHARED_HBR3		BIT(8)
++/* The host's DPTX never requests bandwidth: keep DP tunnels out of allocation mode. */
++#define TB_HOST_DP_NO_BW_ALLOC		BIT(9)
+ 
+ /*
+  * Minimal number of vectors when we use MSI-X. Two for control channel
+diff --git a/drivers/thunderbolt/tunnel.c b/drivers/thunderbolt/tunnel.c
+index 8e55a15fc..6968d2c2a 100644
+--- a/drivers/thunderbolt/tunnel.c
++++ b/drivers/thunderbolt/tunnel.c
+@@ -1204,7 +1204,8 @@ static int tb_dp_bandwidth_alloc_mode_enable(struct tb_tunnel *tunnel)
+ 	u32 in_dp_cap, in_rate, in_lanes;
+ 	u32 rate, lanes;
+ 
+-	if (!bw_alloc_mode)
++	if (!bw_alloc_mode ||
++	    tb_host_dp_policy(tunnel->tb->nhi, TB_HOST_DP_NO_BW_ALLOC))
+ 		return 0;
+ 
+ 	ret = usb4_dp_port_set_cm_bandwidth_mode_supported(in, true);
+diff --git a/include/linux/soc/apple/dp-tunnel.h b/include/linux/soc/apple/dp-tunnel.h
+index bdc49a21d..8d3e7a62f 100644
+--- a/include/linux/soc/apple/dp-tunnel.h
++++ b/include/linux/soc/apple/dp-tunnel.h
+@@ -345,6 +345,17 @@ apple_dp_tunnel_routes_port(struct device_node *connector_np)
+ 	return of_graph_get_port_by_id(connector_np, 3);
+ }
+ 
++/*
++ * SoCs whose DP IN tunnels run the T6030 (M3) flow: T8122-generation ATC PHYs
++ * clocking both DP IN outputs, and a crossbar that routes every output itself.
++ * T6034 has the same ATC generation.
++ */
++static inline bool apple_dp_tunnel_m3_soc(void)
++{
++	return of_machine_is_compatible("apple,t6030") ||
++	       of_machine_is_compatible("apple,t6034");
++}
++
+ /*
+  * DT wiring only: no DCP registration, firmware or display status.
+  * Two candidates alone (e.g. j314) are single-stream. Named DPIN0/1 controls,

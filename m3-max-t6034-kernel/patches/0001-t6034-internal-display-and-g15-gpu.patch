@@ -1,0 +1,719 @@
+diff --git a/arch/arm64/boot/dts/apple/t6031-dcp.dtsi b/arch/arm64/boot/dts/apple/t6031-dcp.dtsi
+index a8537614b..c68e8c792 100644
+--- a/arch/arm64/boot/dts/apple/t6031-dcp.dtsi
++++ b/arch/arm64/boot/dts/apple/t6031-dcp.dtsi
+@@ -2,8 +2,8 @@
+ /*
+  * T6031 internal display: the T6030 block at 0x3_8400_0000, from the J516C
+  * ADT. Every node stays disabled until the display gate takes them over
+- * after the boot loader's handoff (apple,t6031-handoff); the gate acts only
+- * on apple,t6031 machines, so they stay disabled on T6034.
++ * after the boot loader's handoff (apple,t6031-handoff). T6034 overrides
++ * the compatibles in t6034-dcp.dtsi and has its own handoff.
+  */
+ 
+ #include <dt-bindings/phy/phy.h>
+diff --git a/arch/arm64/boot/dts/apple/t6034-dcp.dtsi b/arch/arm64/boot/dts/apple/t6034-dcp.dtsi
+new file mode 100644
+index 000000000..27de08adf
+--- /dev/null
++++ b/arch/arm64/boot/dts/apple/t6034-dcp.dtsi
+@@ -0,0 +1,28 @@
++// SPDX-License-Identifier: GPL-2.0+ OR MIT
++/*
++ * T6034 internal display on J514M and J516M. ADT metadata identifies the same
++ * DCP/DART/PMP register layout and 14.7 firmware images as T6031, with a
++ * 400 MHz disp0 clock. Keep a separate handoff and component compatible;
++ * every consumer remains disabled until the T6034 gate validates it.
++ */
++#include "t6031-dcp.dtsi"
++
++&clk_disp0 {
++	clock-frequency = <400000000>;
++};
++
++&display {
++	compatible = "apple,t6034-display-subsystem";
++};
++
++&dcp {
++	compatible = "apple,t6034-dcp";
++};
++
++&pmp {
++	compatible = "apple,t6034-pmp-v2", "apple,t6000-pmp-v2";
++};
++
++&pmp_report {
++	compatible = "apple,t6034-pmp-v2-report", "apple,t6020-pmp-v2-report";
++};
+diff --git a/arch/arm64/boot/dts/apple/t6034-j514m.dts b/arch/arm64/boot/dts/apple/t6034-j514m.dts
+index 0a3ab5c14..516e46622 100644
+--- a/arch/arm64/boot/dts/apple/t6034-j514m.dts
++++ b/arch/arm64/boot/dts/apple/t6034-j514m.dts
+@@ -11,7 +11,7 @@
+ 
+ #include "t6034.dtsi"
+ #include "t6034-aurora.dtsi"
+-#include "t6031-dcp.dtsi"
++#include "t6034-dcp.dtsi"
+ #include "t603x-j514-j516.dtsi"
+ #include "t6031-j514-j516-sleep.dtsi"
+ #include "qspi-nvram.dtsi"
+diff --git a/arch/arm64/boot/dts/apple/t6034-j516m.dts b/arch/arm64/boot/dts/apple/t6034-j516m.dts
+index 5238e73a7..a3f51ea8c 100644
+--- a/arch/arm64/boot/dts/apple/t6034-j516m.dts
++++ b/arch/arm64/boot/dts/apple/t6034-j516m.dts
+@@ -11,7 +11,7 @@
+ 
+ #include "t6034.dtsi"
+ #include "t6034-aurora.dtsi"
+-#include "t6031-dcp.dtsi"
++#include "t6034-dcp.dtsi"
+ #include "t603x-j514-j516.dtsi"
+ #include "t6031-j514-j516-sleep.dtsi"
+ #include "qspi-nvram.dtsi"
+diff --git a/drivers/gpu/drm/apple/apple_drv.c b/drivers/gpu/drm/apple/apple_drv.c
+index 164b8244d..d28033106 100644
+--- a/drivers/gpu/drm/apple/apple_drv.c
++++ b/drivers/gpu/drm/apple/apple_drv.c
+@@ -209,7 +209,6 @@ static struct notifier_block apple_drm_pm_nb = {
+ static DEFINE_MUTEX(apple_drm_display_lock);
+ #define APPLE_DRM_PUBLISHED_MAX 8
+ static struct device *apple_drm_published[APPLE_DRM_PUBLISHED_MAX];
+-
+ static int apple_drm_display_publish(struct device *dev)
+ {
+ 	int free_slot = -1;
+@@ -3693,6 +3692,7 @@ static const struct of_device_id apple_dcp_id_tbl[] = {
+ 	{ .compatible = "apple,t6030-dcp" },
+ 	{ .compatible = "apple,t8122-dcp" },
+ 	{ .compatible = "apple,t6031-dcp" },
++	{ .compatible = "apple,t6034-dcp" },
+ #if IS_ENABLED(CONFIG_DRM_APPLE_DCP_T8132)
+ 	{ .compatible = "apple,t8132-dcp" },
+ #endif
+diff --git a/drivers/gpu/drm/apple/dcp.c b/drivers/gpu/drm/apple/dcp.c
+index 6e52e44b4..33b0f1f64 100644
+--- a/drivers/gpu/drm/apple/dcp.c
++++ b/drivers/gpu/drm/apple/dcp.c
+@@ -8908,8 +8908,13 @@ static enum dcp_firmware_version dcp_check_firmware_version(struct device *dev)
+ 		return DCP_FIRMWARE_UNKNOWN;
+ 	}
+ 
+-	if (dcp_firmware_27(dev, &version))
++	if (dcp_firmware_27(dev, &version)) {
++		if (of_device_is_compatible(dev->of_node, "apple,t6034-dcp")) {
++			dev_err(dev, "T6034 display requires the 14.x handoff\n");
++			return DCP_FIRMWARE_UNKNOWN;
++		}
+ 		return version;
++	}
+ 
+ 	ret = dcp_read_fw_version(dev, "apple,firmware-compat", compat_str);
+ 	if (ret < 0) {
+@@ -19471,6 +19476,12 @@ static const struct apple_dcp_hw_data apple_dcp_hw_t6031 = {
+ 	.s2r_layout = &dcp_s2r_t6031,
+ };
+ 
++/* T6034 has a 14.x internal handoff only. */
++static const struct apple_dcp_hw_data apple_dcp_hw_t6034 = {
++	.num_dptx_ports = 1,
++	.afk_name_fallback = true,
++};
++
+ static const struct apple_dcp_hw_data apple_dcp_hw_t6030_dcpext = {
+ 	.external_processor = true,
+ 	.pinned_dual_stream = true,
+@@ -19689,6 +19700,7 @@ static const struct of_device_id of_match[] = {
+ 	{ .compatible = "apple,t6030-dcpext", .data = &apple_dcp_hw_t6030_dcpext, },
+ 	{ .compatible = "apple,t8122-dcp", .data = &apple_dcp_hw_t8122, },
+ 	{ .compatible = "apple,t6031-dcp", .data = &apple_dcp_hw_t6031, },
++	{ .compatible = "apple,t6034-dcp", .data = &apple_dcp_hw_t6034, },
+ 	{ .compatible = "apple,t6031-dcpext", .data = &apple_dcp_hw_t6031_dcpext, },
+ 	{ .compatible = "apple,t8122-dcpext", .data = &apple_dcp_hw_t8122_dcpext, },
+ 	{ .compatible = "apple,dcp",       .data = &apple_dcp_hw_dcp,    },
+diff --git a/drivers/gpu/drm/apple/iomfb_v14_7.c b/drivers/gpu/drm/apple/iomfb_v14_7.c
+index 35c44e05a..e4f2486af 100644
+--- a/drivers/gpu/drm/apple/iomfb_v14_7.c
++++ b/drivers/gpu/drm/apple/iomfb_v14_7.c
+@@ -216,8 +216,8 @@ static const struct dcp_v14_board dcp_v14_board_j504 = {
+  * panel timing and the display clock the firmware is told are logged: the
+  * first boots on this board are read from the kernel log. The clock is the
+  * T6030 rate (clk_disp0), unconfirmed on T6031. The record follows the DCP
+- * (apple,t6031-dcp) and the panel (apple,panel-j516): another Mac with both,
+- * such as a T6034 J516M, gets it too, and its own DCP image is still checked
++ * (apple,t6031-dcp) and the panel (apple,panel-j516): another Mac with both
++ * gets it too, and its own DCP image is still checked
+  * against this one.
+  */
+ static const struct dcp_v14_board dcp_v14_board_j516c = {
+@@ -246,8 +246,7 @@ static const struct dcp_v14_board dcp_v14_board_j516c = {
+  * chassis, so the J514 panel: the board file names the J514S panel values,
+  * not yet read from a J514C, and the panel size comes from the boot
+  * framebuffer. Every panel timing and the display clock are logged. Selected
+- * by the T6031 DCP and the J514 panel (apple,panel-j514), which a T6034 J514M
+- * has too.
++ * by the T6031 DCP and the J514 panel (apple,panel-j514), as described in DT.
+  */
+ static const struct dcp_v14_board dcp_v14_board_j514c = {
+ 	.name = "J514C",
+@@ -262,6 +261,38 @@ static const struct dcp_v14_board dcp_v14_board_j514c = {
+ 	.panel_nits = true,
+ };
+ 
++/*
++ * T6034 uses the same 14.x firmware image and panels. Its loader publishes
++ * a different DCP compatible and a matching handoff marker for both sizes.
++ */
++static const struct dcp_v14_board dcp_v14_board_j514m = {
++	.name = "J514M",
++	.debugfs = "dcp-j514m",
++	.dcp_compatible = "apple,t6034-dcp",
++	.panel = "apple,panel-j514",
++	.firmware_uuid = DCP_V14_J516C_FIRMWARE_UUID,
++	.handoff = "apple,t6034-handoff",
++	.promotion = true,
++	.log_bringup = true,
++	.swap_timestamps = true,
++	.panel_nits = true,
++};
++
++static const struct dcp_v14_board dcp_v14_board_j516m = {
++	.name = "J516M",
++	.debugfs = "dcp-j516m",
++	.dcp_compatible = "apple,t6034-dcp",
++	.panel = "apple,panel-j516",
++	.firmware_uuid = DCP_V14_J516C_FIRMWARE_UUID,
++	.handoff = "apple,t6034-handoff",
++	.panel_width = 3456,
++	.panel_height = 2234,
++	.promotion = true,
++	.log_bringup = true,
++	.swap_timestamps = true,
++	.panel_nits = true,
++};
++
+ static const struct dcp_v14_board *const dcp_v14_boards[] = {
+ 	&dcp_v14_board_t6030,
+ 	&dcp_v14_board_j613,
+@@ -270,6 +301,8 @@ static const struct dcp_v14_board *const dcp_v14_boards[] = {
+ 	&dcp_v14_board_j504,
+ 	&dcp_v14_board_j516c,
+ 	&dcp_v14_board_j514c,
++	&dcp_v14_board_j514m,
++	&dcp_v14_board_j516m,
+ };
+ 
+ struct apple_dcp_v14 {
+diff --git a/drivers/gpu/drm/asahi/Kconfig b/drivers/gpu/drm/asahi/Kconfig
+index 128134845..98feeccc1 100644
+--- a/drivers/gpu/drm/asahi/Kconfig
++++ b/drivers/gpu/drm/asahi/Kconfig
+@@ -133,9 +133,9 @@ config DRM_ASAHI_G15
+ 	select DRM_ASAHI_UAT_ADOPTION
+ 	default y
+ 	help
+-	  Backend for the M3 Pro (T6030) and M3 Max (T6031) GPUs on the
+-	  boards and firmware it admits. The driver binds when the boot
+-	  loader enables the GPU node and starts the firmware once the
++	  Backend for the M3 Pro (T6030) and M3 Max (T6031 and T6034)
++	  GPUs on the boards and firmware it admits. The driver binds when the
++	  boot loader enables the GPU node and starts the firmware once the
+ 	  native display is up. The firmware session is retained until
+ 	  reboot. Other GPUs keep the maintained backend.
+ 	  The native display driver must be built in, or both drivers must
+diff --git a/drivers/gpu/drm/asahi/g15/board.rs b/drivers/gpu/drm/asahi/g15/board.rs
+index f9682b2ea..5bb672fce 100644
+--- a/drivers/gpu/drm/asahi/g15/board.rs
++++ b/drivers/gpu/drm/asahi/g15/board.rs
+@@ -158,6 +158,7 @@ pub(crate) fn hardware_record(
+         };
+     }
+     let inputs = record::Inputs {
++        chip_id: cfg.chip_id,
+         props,
+         zones: &zones,
+         main: &main,
+diff --git a/drivers/gpu/drm/asahi/g15/board/record.rs b/drivers/gpu/drm/asahi/g15/board/record.rs
+index 119a69206..e20116f51 100644
+--- a/drivers/gpu/drm/asahi/g15/board/record.rs
++++ b/drivers/gpu/drm/asahi/g15/board/record.rs
+@@ -183,6 +183,8 @@ pub(crate) struct IoSlot {
+ 
+ /// Everything the record is built from.
+ pub(crate) struct Inputs<'a> {
++    /// SoC identity of this G15C record.
++    pub(crate) chip_id: u32,
+     pub(crate) props: [u32; PROPS.len()],
+     /// `apple,power-zones` cells (triples).
+     pub(crate) zones: &'a [u32],
+@@ -458,7 +460,7 @@ fn hwdata_b(out: &mut [u8], i: &Inputs<'_>, t: &Tables) -> R<()> {
+         put32(out, IOMAPS + 32 * slot as usize + 0x18, 1)?;
+     }
+     // Identity and flags.
+-    put32(out, 0xa28, 0x6031)?;
++    put32(out, 0xa28, i.chip_id)?;
+     put32(out, 0xa2c, 1)?;
+     put32(out, 0xa30, 2)?;
+     for at in [0xa38, 0xa3c, 0xa40, 0xa50, 0xa58, 0xa60] {
+@@ -848,6 +850,9 @@ pub(crate) fn cross_check(built: &[u8], file: &[u8]) -> Option<(usize, u32, u32)
+ 
+ /// Builds the record into `out` (zeroed first) from the inputs.
+ pub(crate) fn build(out: &mut [u8], i: &Inputs<'_>) -> R<()> {
++    if !matches!(i.chip_id, 0x6031 | 0x6034) {
++        return Err("unsupported G15C record SoC");
++    }
+     if out.len() != SIZE {
+         return Err("record of another size");
+     }
+@@ -950,6 +955,7 @@ fn main_opps() -> Vec<Opp> {
+ 
+     fn inputs<'a>(main: &'a [Opp], cs: &'a [Opp], slots: &'a [IoSlot]) -> Inputs<'a> {
+         Inputs {
++            chip_id: 0x6031,
+             props: props(),
+             zones: &[],
+             main,
+@@ -966,6 +972,31 @@ fn inputs<'a>(main: &'a [Opp], cs: &'a [Opp], slots: &'a [IoSlot]) -> Inputs<'a>
+         }
+     }
+ 
++    #[test]
++    fn t6034_identity_and_six_memory_channels() {
++        let main = main_opps();
++        let cs = [opp(24, [635; CLUSTERS])];
++        let slots = [IoSlot {
++            slot: 11,
++            pa: 0x220000000,
++            va: 0xfffffc2068000000,
++            total: 6 * 0xd8000,
++            element: 0xd8000,
++            writable: true,
++        }];
++        let mut input = inputs(&main, &cs, &slots);
++        input.chip_id = 0x6034;
++        let mut out = vec![0u8; SIZE];
++        build(&mut out, &input).unwrap();
++        assert_eq!(get(&out, 0xa28), 0x6034);
++        assert_eq!(get(&out, IOMAPS + 32 * 11 + 0x10), 6 * 0xd8000);
++        assert_eq!(get(&out, IOMAPS + 32 * 11 + 0x14), 0xd8000);
++        // The fused 30-core part still has four ten-slot physical clusters.
++        assert_eq!(get(&out, 0xb54), 40);
++        input.chip_id = 0x6030;
++        assert_eq!(build(&mut out, &input), Err("unsupported G15C record SoC"));
++    }
++
+     #[test]
+     fn factors() {
+         assert_eq!(F_1, 1.0f32.to_bits());
+@@ -1500,6 +1531,7 @@ fn j516c_fixture() {
+             })
+             .collect();
+         let i = Inputs {
++            chip_id: 0x6031,
+             props,
+             zones: &zones,
+             main: &main,
+diff --git a/drivers/gpu/drm/asahi/g15/boot.rs b/drivers/gpu/drm/asahi/g15/boot.rs
+index 69ca27a96..4e1450084 100644
+--- a/drivers/gpu/drm/asahi/g15/boot.rs
++++ b/drivers/gpu/drm/asahi/g15/boot.rs
+@@ -2,8 +2,7 @@
+ 
+ //! Admission and firmware start to READY.
+ //!
+-//! Admission (no firmware-visible writes): machine check (the configuration's machine
+-//! compatible: the SoC on T6030, the J516C on T6031), the PMP supplier on a SoC with
++//! Admission (no firmware-visible writes): SoC compatibility, the PMP supplier on a SoC with
+ //! the PMP AGX vote (`apple_pmp_j514s_gpu_prepare`, may return EPROBE_DEFER), the GPU regions and
+ //! segments ([`super::adt`]: the ADT export, or the GPU device tree node), exact firmware TEXT
+ //! identity ([`super::identity`]), MMIO windows, runtime-PM hold of the GFX domain.
+@@ -500,8 +499,7 @@ pub(crate) fn admit(
+ ) -> Result<Admitted> {
+     let dev = pdev.as_ref();
+     let pmp = cfg.platform == hw::Platform::AdtWithPmp;
+-    // The SoC (T6031: the board its reference words belong to). The firmware identity below
+-    // is what admits a build; no board list is involved on T6030.
++    // Select the SoC here. Any restriction on a measured build belongs to firmware admission.
+     if !glue::machine(cfg.machine) {
+         dev_err!(dev, "G15: not a {} machine\n", cfg.name);
+         return Err(ENODEV);
+@@ -531,9 +529,12 @@ pub(crate) fn admit(
+     }
+     let adt = adt::read(dev, cfg)
+         .inspect_err(|e| dev_err!(dev, "GPU regions not admitted: {:?}\n", e))?;
+-    identity::firmware(dev, &adt, cfg.firmware)
++    identity::firmware(dev, &adt, cfg.firmware, cfg.chip_id != 0x6034)
+         .inspect_err(|e| dev_err!(dev, "loaded GFX TEXT identity mismatch: {:?}\n", e))?;
+     dev_info!(dev, "M3: firmware identity accepted\n");
++    if cfg.chip_id == 0x6034 {
++        dev_warn!(dev, "T6034 uses the J516C power reference pending qualification\n");
++    }
+     if cfg.board == hw::Board::None {
+         dev_err!(
+             dev,
+@@ -684,6 +685,10 @@ pub(crate) fn start(
+         );
+         return Err(eproto());
+     }
++    if cfg.chip_id == 0x6034 && !hw::t6034::valid_core_count(id.cores) {
++        dev_err!(d, "unexpected T6034 GPU core count {}\n", id.cores.count_ones());
++        return Err(eproto());
++    }
+     // Binning: any non-empty enabled set in each cluster, nothing above the core slots.
+     let clusters = cfg.num_clusters as usize;
+     let slots = cfg.core_slots();
+diff --git a/drivers/gpu/drm/asahi/g15/glue.c b/drivers/gpu/drm/asahi/g15/glue.c
+index 9025d5630..f7265e075 100644
+--- a/drivers/gpu/drm/asahi/g15/glue.c
++++ b/drivers/gpu/drm/asahi/g15/glue.c
+@@ -45,7 +45,7 @@ void asahi_g15_pmp_put(struct device *dev);
+ bool asahi_g15_reserved_uat(u32 index, u64 start, u64 size);
+ 
+ /*
+- * The boot loader enables the T6030/T6031 GPU node only when its
++ * The boot loader enables the T6030/T6031/T6034 GPU node only when its
+  * chosen.asahi,t603x-gpu setting is on; otherwise the node stays disabled,
+  * the adapter never probes and nothing says why native G15 is absent. Name
+  * the setting once, at module activation, on a machine whose /chosen has it
+@@ -58,6 +58,7 @@ void asahi_g15_report_loader_gpu(void)
+ 		const char *compatible;
+ 	} socs[] = {
+ 		{ "t6031-gpu", "apple,agx-t6031" },
++		{ "t6034-gpu", "apple,agx-t6034" },
+ 		{ "t6030-gpu", "apple,agx-t6030" },
+ 	};
+ 	struct device_node *chosen, *np;
+@@ -166,8 +167,8 @@ int asahi_g15_pmp_prepare(struct device *dev)
+ }
+ 
+ /*
+- * T6031 has no PMP vote, but its first firmware start follows the native
+- * display as T6030's does: defer until that display is up. The display can
++ * T6031 and T6034 need no PMP vote. Like T6030, both defer their first
++ * firmware start until the native display is up. The display can
+  * be off for this boot (no handoff, or not requested), so say once why. An
+  * enabled display that is not published yet is said once too: if it never
+  * comes up (its DCP refused or failed to bind), that line is why the GPU
+@@ -176,21 +177,31 @@ int asahi_g15_pmp_prepare(struct device *dev)
+ int asahi_g15_display_prepare(struct device *dev)
+ {
+ 	struct device_node *np;
++	const char *compatible;
+ 	int ret;
+ 
+-	if (!dev->of_node || !of_device_is_compatible(dev->of_node, "apple,agx-t6031"))
++	if (!dev->of_node)
+ 		return -ENODEV;
+-	np = of_find_compatible_node(NULL, NULL, "apple,t6031-display-subsystem");
++	if (of_device_is_compatible(dev->of_node, "apple,agx-t6031"))
++		compatible = "apple,t6031-display-subsystem";
++	else if (of_device_is_compatible(dev->of_node, "apple,agx-t6034"))
++		compatible = "apple,t6034-display-subsystem";
++	else
++		return -ENODEV;
++	np = of_find_compatible_node(NULL, NULL, compatible);
+ 	if (!np) {
+-		dev_info_once(dev, "G15: waiting for the T6031 native display, which this boot did not enable (it needs the boot loader's display handoff)\n");
++		dev_info_once(dev, "G15: waiting for %s (needs the boot loader's display handoff)\n",
++			      compatible);
+ 		return -EPROBE_DEFER;
+ 	}
+ 	ret = apple_drm_link_device(dev, np);
+ 	if (ret == -EPROBE_DEFER) {
+ 		if (!of_device_is_available(np))
+-			dev_info_once(dev, "G15: waiting for the T6031 native display, which this boot did not enable (it needs the boot loader's display handoff)\n");
++			dev_info_once(dev, "G15: waiting for %s (needs the boot loader's display handoff)\n",
++				      compatible);
+ 		else
+-			dev_info_once(dev, "G15: waiting for the T6031 native display to come up: the GPU firmware starts only after the display is published\n");
++			dev_info_once(dev, "G15: waiting for %s before starting the GPU firmware\n",
++				      compatible);
+ 	}
+ 	of_node_put(np);
+ 	return ret;
+diff --git a/drivers/gpu/drm/asahi/g15/hw.rs b/drivers/gpu/drm/asahi/g15/hw.rs
+index a3d9ae58f..55cfc1e46 100644
+--- a/drivers/gpu/drm/asahi/g15/hw.rs
++++ b/drivers/gpu/drm/asahi/g15/hw.rs
+@@ -9,6 +9,8 @@
+ 
+ #[cfg(CONFIG_DRM_ASAHI_G15)]
+ pub(crate) mod t6031;
++#[cfg(CONFIG_DRM_ASAHI_G15)]
++pub(crate) mod t6034;
+ 
+ /// Identification register values of a qualified G15S.
+ pub(crate) struct HwId {
+diff --git a/drivers/gpu/drm/asahi/g15/hw/t6034.rs b/drivers/gpu/drm/asahi/g15/hw/t6034.rs
+new file mode 100644
+index 000000000..28990fb34
+--- /dev/null
++++ b/drivers/gpu/drm/asahi/g15/hw/t6034.rs
+@@ -0,0 +1,97 @@
++// SPDX-License-Identifier: GPL-2.0-only OR MIT
++
++//! T6034 (M3 Max, G15C), the 30-core part on J514M and J516M.
++//!
++//! The four physical clusters share the T6031 command layout. Six memory
++//! channels need a shorter cache mapping and repacked subsequent VAs.
++//! Only full firmware identities measured on each board are admitted.
++//! The inherited J516C power reference remains unqualified on T6034.
++
++use super::super::Config;
++use super::{FirmwareBuild, HwId, IoMap, Layout};
++
++/// Six memory-cache elements, rather than the T6031 reference's eight.
++const MCC_BYTES: u64 = 6 * 0xd_8000;
++const IOMAP_GAP: u64 = 0x4000;
++
++/// Keep the shared G15C physical apertures and pack firmware VAs after the
++/// smaller memory-cache aperture. No seventh or eighth element is mapped.
++const fn iomaps() -> [IoMap; 17] {
++    let mut out = super::t6031::IOMAPS;
++    let mut va = out[0].va;
++    let mut k = 0;
++    while k < out.len() {
++        if out[k].slot == 11 {
++            out[k].map_bytes = MCC_BYTES;
++        }
++        out[k].va = va;
++        va += out[k].map_bytes + IOMAP_GAP;
++        k += 1;
++    }
++    out
++}
++
++pub(crate) const IOMAPS: [IoMap; 17] = iomaps();
++
++const fn record_slots() -> [(u32, u32, bool); 17] {
++    let mut out = [(0, 0, false); 17];
++    let mut k = 0;
++    while k < out.len() {
++        out[k] = super::t6031::LAYOUT.record_slots[k];
++        if IOMAPS[k].slot == 11 {
++            out[k].0 = MCC_BYTES as u32;
++        }
++        k += 1;
++    }
++    out
++}
++
++const RECORD_SLOTS: [(u32, u32, bool); 17] = record_slots();
++
++pub(crate) const LAYOUT: Layout = Layout {
++    iomaps: &IOMAPS,
++    record_slots: &RECORD_SLOTS,
++    ..super::t6031::LAYOUT
++};
++
++pub(crate) const CONFIG: Config = Config {
++    name: "T6034 G15C",
++    chip_id: 0x6034,
++    gpu_variant: crate::hw::GpuVariant::C,
++    // ID_VERSION's silicon revision byte: (0x07041100 >> 8) & 0xff.
++    gpu_revision: 0x11,
++    uat_ias: 42,
++    uat_oas: 42,
++    num_clusters: 4,
++    num_cores_per_cluster: 10,
++    hw_ids: &[HwId {
++        version: 0x07041100,
++        counts: 0x0021040a,
++    }],
++    // Both boards reported the same exact identity under the 14.x handoff.
++    firmware: &[FirmwareBuild {
++        name: "T6034 RTKit 2419.140.12 (J514M and J516M)",
++        machine: None,
++        text_size: 0x64000,
++        data_size: 0x140000,
++        marker: 0x5cf28,
++        boot_filled: &[],
++        text_sha256: [
++            0x4c, 0xa2, 0x4b, 0x65, 0x8f, 0x8e, 0xbe, 0x7c, 0x27, 0x37, 0x5f, 0xdf, 0x38, 0xe4,
++            0x1e, 0x5d, 0xaf, 0x86, 0x32, 0x51, 0x50, 0x77, 0xb5, 0x37, 0xca, 0x19, 0xe6, 0xd0,
++            0xdc, 0x77, 0x04, 0xb7,
++        ],
++    }],
++    machine: kernel::c_str!("apple,t6034"),
++    platform: super::Platform::DeviceTree,
++    layout: &LAYOUT,
++    board: super::Board::DeviceTree(&super::super::board::record::J516C),
++    // Binning changes enabled masks, not the four physical clusters or the
++    // ten slots per cluster used by these G15C command words.
++    compute: super::t6031::CONFIG.compute,
++};
++
++/// Fuse positions vary between Macs. Each admitted part has 30 enabled cores.
++pub(crate) fn valid_core_count(cores: u64) -> bool {
++    cores.count_ones() == 30
++}
+diff --git a/drivers/gpu/drm/asahi/g15/identity.rs b/drivers/gpu/drm/asahi/g15/identity.rs
+index 17d2a9ac5..b459d304f 100644
+--- a/drivers/gpu/drm/asahi/g15/identity.rs
++++ b/drivers/gpu/drm/asahi/g15/identity.rs
+@@ -70,11 +70,12 @@ fn from(build: &FirmwareBuild) -> Self {
+ }
+ 
+ /// Identifies the loaded firmware build: the pinned or size-matched fallback build, or `None`
+-/// for a build admitted by its digest prefix (`g15_accept_text_prefix`).
++/// for a build admitted by its digest prefix (`g15_accept_text_prefix`) when `allow_prefix` is set.
+ pub(crate) fn firmware(
+     dev: &device::Device,
+     adt: &super::adt::GpuAdt,
+     builds: &'static [FirmwareBuild],
++    allow_prefix: bool,
+ ) -> Result<Option<&'static FirmwareBuild>> {
+     let size = usize::try_from(adt.text.end - adt.text.start)?;
+     let data_size = adt.data.end - adt.data.start;
+@@ -104,10 +105,15 @@ pub(crate) fn firmware(
+             b.boot_filled,
+         )
+     });
++    let accept_prefix = if allow_prefix && !builds.is_empty() {
++        super::params::accept_text_prefix()
++    } else {
++        0
++    };
+     match lookup::verdict_normalized(
+         &m,
+         qualified,
+-        super::params::accept_text_prefix(),
++        accept_prefix,
+         |ranges| {
+             lookup::validate_boot_filled(copy.len(), ranges).then(|| {
+                 glue::sha256_stream(|update| {
+diff --git a/drivers/gpu/drm/asahi/g15/mod.rs b/drivers/gpu/drm/asahi/g15/mod.rs
+index a0d013e47..be1c55d95 100644
+--- a/drivers/gpu/drm/asahi/g15/mod.rs
++++ b/drivers/gpu/drm/asahi/g15/mod.rs
+@@ -15,7 +15,7 @@
+ //! # Plugging into the shared driver
+ //!
+ //! - [`Driver`] is a separate platform driver with a module alias. Its probe must wait for
+-//!   the native display (T6030 and T6031) and the PMP supplier (T6030) before booting
++//!   the native display (T6030, T6031 and T6034) and the PMP supplier (T6030) before booting
+ //!   firmware. It calls [`crate::driver::AsahiPlatformDriver::probe_g15`].
+ //! - [`Gpu`] implements [`crate::gpu::Gpu`]: GET_PARAMS identity, VM creation (`new_vm`),
+ //!   queues (`new_queue`, see [`queue`]) and timestamp buffers.
+@@ -140,7 +140,7 @@ pub(crate) const fn core_slots(&self) -> u32 {
+ }
+ 
+ /// OF match table of the G15 platform driver.
+-const OF_TABLE: kernel::device_id::IdArray<of::DeviceId, &'static Config, 2> =
++const OF_TABLE: kernel::device_id::IdArray<of::DeviceId, &'static Config, 3> =
+     kernel::device_id::IdArray::new([
+         (
+             of::DeviceId::new(c_str!("apple,agx-t6030")),
+@@ -150,6 +150,10 @@ pub(crate) const fn core_slots(&self) -> u32 {
+             of::DeviceId::new(c_str!("apple,agx-t6031")),
+             &&hw::t6031::CONFIG,
+         ),
++        (
++            of::DeviceId::new(c_str!("apple,agx-t6034")),
++            &&hw::t6034::CONFIG,
++        ),
+     ]);
+ 
+ // Probe admission requires the native display before firmware starts (T6030
+@@ -160,6 +164,7 @@ pub(crate) const fn core_slots(&self) -> u32 {
+     [
+         of::DeviceId::new(c_str!("apple,agx-t6030")),
+         of::DeviceId::new(c_str!("apple,agx-t6031")),
++        of::DeviceId::new(c_str!("apple,agx-t6034")),
+     ]
+ );
+ 
+diff --git a/drivers/pmdomain/apple/pmp-report.c b/drivers/pmdomain/apple/pmp-report.c
+index 0313f4671..6c8d93264 100644
+--- a/drivers/pmdomain/apple/pmp-report.c
++++ b/drivers/pmdomain/apple/pmp-report.c
+@@ -2528,6 +2528,30 @@ static const struct apple_pmp_report_offsets apple_pmp_offsets_t6031 = {
+ 	.sleep_keep = BIT_ULL(33),
+ };
+ 
++/*
++ * T6034's selected ADT ptd-range has the same request (index 0x200),
++ * acknowledge (0x208), DVFS (0x210..0x23f) and status (0x1) apertures as T6031.
++ */
++static const struct apple_pmp_report_offsets apple_pmp_offsets_t6034 = {
++	PMP_PTD_OFFSETS(0x200, 0x208),
++	.update = PMP_FLOOR_UPDATE_BASE,
++	.dvfs_first = 0x210,
++	.dvfs_count = 48,
++	.fast_die = PMP_FLOOR_READ(0x270),
++	.fast_die_lanes = 3,
++	.starts_pmp = true,
++	.name = "T6034",
++	.fallback = "chosen.aurora,t6034-dcp=0 in the boot loader's configuration",
++	.pwrstate = "apple,t6031-pmgr-pwrstate",
++	.devices_ordered = true,
++	.floor_ordered_slots = true,
++	.floor_all_clients = true,
++	.floor_confirm = true,
++	.start_at_probe = true,
++	.floor_through_sleep_entry = true,
++	.sleep_keep = BIT_ULL(33),
++};
++
+ /* The fast die-temperature report is the low two bytes of entry 0x1c1. */
+ static const struct apple_pmp_report_offsets apple_pmp_offsets_t8140 = {
+ 	PMP_PTD_OFFSETS(0x188, 0x18c),
+@@ -2609,6 +2633,7 @@ static const struct of_device_id apple_pmp_report_of_match[] = {
+ 	{ .compatible = "apple,t6020-pmp-v2-report", .data = &apple_pmp_offsets_t602x },
+ 	{ .compatible = "apple,t6030-pmp-v2-report", .data = &apple_pmp_offsets_t6030 },
+ 	{ .compatible = "apple,t6031-pmp-v2-report", .data = &apple_pmp_offsets_t6031 },
++	{ .compatible = "apple,t6034-pmp-v2-report", .data = &apple_pmp_offsets_t6034 },
+ 	{ .compatible = "apple,t6041-pmp-v2-report", .data = &apple_pmp_offsets_t6041 },
+ 	/* T6050: the ADT's ptd-range lists T6041's entries at the same places. */
+ 	{ .compatible = "apple,t6050-pmp-v2-report", .data = &apple_pmp_offsets_t6041 },
+diff --git a/drivers/soc/apple/display-gate.c b/drivers/soc/apple/display-gate.c
+index bc99053c2..d7e1ee478 100644
+--- a/drivers/soc/apple/display-gate.c
++++ b/drivers/soc/apple/display-gate.c
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: GPL-2.0-only OR MIT
+ /*
+- * Apple internal display enable gate (T6030, T6031, T8122 and T6041)
++ * Apple internal display enable gate (T6030, T6031, T6034, T8122 and T6041)
+  *
+  * The T6030 device tree describes the internal display (the DCP, its
+  * mailbox, the two display DARTs and the display subsystem) with every node
+@@ -327,27 +327,25 @@ static const struct gate_soc gate_t6031 __initconst = {
+ };
+ 
+ /*
+- * T6034 (M3 Max with 14 CPU cores): the T6031 display block, PMP and power
+- * states at the same addresses, described by the T6031 device tree nodes and
+- * marked with the T6031 marker. The boot loader names its PMP values and
+- * image list after the chip. Only the 27.2 PMP image is taken. External
+- * displays stay off: the boot loader does not mark their firmware.
++ * T6034 (M3 Max with 14 CPU cores): uses the T6031 power states and the 14.x
++ * PMP image (with 27.2 as alt) on the T6034 handoff.
+  */
+ static const struct gate_soc gate_t6034 __initconst = {
+ 	.machine = "apple,t6034",
+ 	.prefix = "apple-t6034-display: ",
+ 	.name = "T6034",
+-	.dcp_compat = "apple,t6031-dcp",
+-	.display_compat = "apple,t6031-display-subsystem",
+-	.marker = "apple,t6031-handoff",
++	.dcp_compat = "apple,t6034-dcp",
++	.display_compat = "apple,t6034-display-subsystem",
++	.marker = "apple,t6034-handoff",
+ 	.pwrstate_compat = "apple,t6031-pmgr-pwrstate",
+ 	.dcp_full_name = "dcp@386c00000",
+ 	.pmp_values = "t6034-pmp",
+-	.pmp_uuid = gate_t6031_pmp_uuid_27_2,
+-	.report_compat = "apple,t6031-pmp-v2-report",
++	.pmp_uuid = gate_t6031_pmp_uuid,
++	.pmp_uuid_alt = gate_t6031_pmp_uuid_27_2,
++	.report_compat = "apple,t6034-pmp-v2-report",
+ 	.disp_entry = "report@10",
+ 	.reuse_pmp = true,
+-	.pmp_compat = "apple,t6031-pmp-v2",
++	.pmp_compat = "apple,t6034-pmp-v2",
+ 	.ans_entry = "report@21",
+ 	.dispext_entry = "report@11",
+ 	.ps_chain = { PMP_PS_DISP_FE, PMP_PS_DISP_CPU, PMP_PS_DISP_SYS },
