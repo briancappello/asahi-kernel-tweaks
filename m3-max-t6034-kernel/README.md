@@ -9,7 +9,21 @@ In-tree patchset and repeatable build/install script for **Apple MacBook Pro 14"
 2. **`patches/0002-t6034-external-display-and-tbt.patch`**
    - Port of the remaining T6034 pieces of `omacom/linux-aurora#605` onto Linux `7.4`: `gate_t6034.dcpext = true`, `t6034-dcpext.dtsi` + `t6031-hdmi.dtsi` wiring (`dispext0`/`dispext1` power-domain alignment, stub display DART removal, `chosen { aurora,t6034-dispext = "1"; }`), M3 display crossbar flow, and Thunderbolt M3 Max `TB_HOST_DP_NO_BW_ALLOC` policy.
 3. **`patches/0003-t6034-pmp-cpu-memory-floor.patch`**
-   - Enables the built-in `pmp-floor` CPU/GPU memory-floor governor on `t6034` (`&pmp_report { apple,cpu-memory-floor = <0x21 2 0x25 4>; };`, matching `t6031-j514c-j516c.dtsi`), lifting the PMP DRAM bandwidth cap from ~60 GB/s to full hardware bandwidth on demand.
+   - Enables the built-in `pmp-floor` CPU/GPU memory-floor governor on `t6034` (`&pmp_report { apple,cpu-memory-floor = <0x21 2 0x25 4>; };`, matching `t6031-j514c-j516c.dtsi`), lifting the PMP DRAM bandwidth cap from ~60 GB/s to full hardware bandwidth on demand while dropping back to `0` at idle.
+
+### Verified M3 Max (`t6034-j514m`) DRAM Bandwidth (201–268 MB buffers, exceeds SLC)
+
+| Workload | Without `apple,cpu-memory-floor` | With `<0x21 2 0x25 4>` | Speedup |
+|---|---:|---:|---:|
+| 1 P-core STREAM Copy | 46.14 GB/s | **109.06 GB/s** | **2.36×** |
+| 1 P-core STREAM Triad | 54.07 GB/s | **109.52 GB/s** | **2.03×** |
+| 4 P-cores STREAM Read | 49.26 GB/s | **123.14 GB/s** | **2.50×** |
+| 4 P-cores STREAM Copy | 57.71 GB/s | **164.24 GB/s** | **2.85×** |
+| 10 P-cores STREAM Copy | 60.55 GB/s | **198.09 GB/s** | **3.27×** |
+| 10 P-cores STREAM Triad | 60.48 GB/s | **169.75 GB/s** | **2.81×** |
+| 10 P-cores Non-RFO Copy (`ldnp`/`stnp`) | — | **227.03 GB/s** (~126R / ~124W) | CPU fabric ceiling |
+
+*(The 30-core GPU shares the same `<0x21 2 0x25 4>` PMP floor via `apple_pmp_floor_gpu_activity` to saturate the full 300 GB/s 384-bit LPDDR5 bus.)*
 
 ## Prerequisites
 
