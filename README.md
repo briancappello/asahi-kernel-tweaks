@@ -2,14 +2,12 @@
 
 Personal Apple Silicon Linux kernel modules, patches, and build tooling for **Fedora Asahi Remix** / **Aurora Silicon**.
 
-*(Formerly `apple-pmp-floor`.)*
-
 ## Contents
 
-| Directory | Target Machine | Base Kernel | Type | What It Does |
-|---|---|---|---|---|
-| [`m2-pmp-floor/`](m2-pmp-floor/) | Apple M2 (`t8112`) | Stock Fedora Asahi (`fairydust`) | Out-of-tree DKMS module | Demand-driven PMP memory-floor governor (`~20 GB/s → 89.2 GB/s` GPU / `50.2 GB/s` CPU STREAM, ~4.4 W idle) |
-| [`m3-max-t6034-kernel/`](m3-max-t6034-kernel/) | Apple M3 Max 14-core / 30-core GPU (`t6034`, J514m / J516m, `14.7` firmware) | `aurora-silicon/linux` `main` (Linux 7.4+) | In-tree kernel patchset + builder | Internal display + 30-core G15C GPU (PR #2148), dual external DP/HDMI + USB4/TBT (`#605` 7.4 delta), PMP CPU/GPU memory floor (`apple,cpu-memory-floor`), slim `/usr/src/kernels/<KVER>` packaging for DKMS (`evdi`, etc.), and rollback script |
+| Directory | Target Machine | Base Kernel | What It Does |
+|---|---|---|---|
+| [`m2-pmp-floor/`](m2-pmp-floor/) | Apple M2 (`t8112`) | Stock Fedora Asahi (`fairydust`) | <ul><li>Demand-driven PMP memory-floor governor (DKMS)</li><li>Unlocks <code>~20 GB/s → 89.2 GB/s</code> GPU / <code>50.2 GB/s</code> CPU STREAM bandwidth</li><li>Preserves <code>~4.4 W</code> baseline idle power</li></ul> |
+| [`m3-max-t6034-kernel/`](m3-max-t6034-kernel/) | Apple M3 Max 14-core / 30-core GPU (`t6034`, J514m / J516m, `14.7` firmware) | `aurora-silicon/linux` `main` (Linux 7.4+) | <ul><li>Internal display + 30-core G15C GPU (PR #2148)</li><li>Dual external DP/HDMI + USB4/TBT (<code>#605</code> 7.4 delta)</li><li>PMP CPU/GPU memory floor (<code>apple,cpu-memory-floor</code>)</li><li>Slim <code>/usr/src/kernels/&lt;KVER&gt;</code> packaging for DKMS (<code>evdi</code>, etc.)</li><li>Repeatable kernel patch/build pipeline and rollback script</li></ul> |
 
 ## Quick Start
 
