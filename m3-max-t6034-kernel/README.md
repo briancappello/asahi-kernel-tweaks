@@ -35,13 +35,14 @@ In-tree patchset and repeatable build/install script for **Apple MacBook Pro 14"
 ./build-and-install.sh
 ```
 
-What `build-and-install.sh` does:
-1. Keeps a persistent `aurora-silicon/linux` git checkout in `~/dev/aurora-linux` (clones on first run; fetches and resets cleanly to `origin/main` on subsequent runs—pass `--no-fetch` to rebuild offline from the current checkout).
-2. Applies `patches/*.patch` cleanly.
-3. Builds `tools/aurora-bindgen/build/bin/bindgen` if not already built for the current manifest.
-4. Fetches the latest `aurora-kernel.config` + `aurora-fedora.config` from `aurora-silicon/fedora-aurora`, applies T6034 options (`-aurora-t6034`, 16K pages, `DRM_ASAHI_G15`, `APPLE_DISPLAY_GATE`, `DEBUG_INFO_NONE`), and compiles `Image.gz`, `modules`, and `dtbs`.
-5. Packages a slim ~105 MB Fedora-style `/usr/src/kernels/<KVER>` with `LLVM ?= 1` defaulted in `Makefile` and smoke-tests an out-of-tree C module build against it (so DKMS modules like `evdi` build automatically).
-6. Installs modules, DTBs, `/usr/src/kernels/<KVER>` (linking `/lib/modules/<KVER>/{build,source}`), runs `kernel-install` + `update-m1n1`, and pins stock `kernel-16k` while leaving `kernel-16k-devel` unblocked.
+`build-and-install.sh` is idempotent and handles both fresh checkouts and incremental upgrades automatically with no flags required:
+1. Keeps a persistent `aurora-silicon/linux` git checkout in `~/dev/aurora-linux` (clones on first run; fetches `origin/main` and only resets when upstream has moved).
+2. Applies `patches/*.patch` cleanly and compares a build stamp (`/boot/.aurora-t6034-build.stamp`) against the installed kernel:
+   - **Nothing changed** (upstream SHA, non-DTS patches, config, and compiled DTB all match) → exits immediately (~2s).
+   - **DTB-only change** (only the compiled DTB differs) → installs the updated DTB and runs `update-m1n1` (~2s, skips kernel compile).
+   - **Fresh install or kernel/upstream/config changed** → builds `aurora-bindgen` (if needed), compiles `Image.gz`, `modules`, and `dtbs`, packages + smoke-tests slim `/usr/src/kernels/<KVER>` (`LLVM ?= 1` defaulted for DKMS), runs `kernel-install` + `update-m1n1`, pins stock `kernel-16k` (leaving `kernel-16k-devel` unblocked), and records the new stamp.
+
+Optional flags: `--force` (force full kernel rebuild), `--no-fetch` (offline mode).
 
 ## Rollback
 
