@@ -106,8 +106,8 @@ CFG_TMP="$(mktemp -d /tmp/aurora-cfg.XXXXXX)"
 trap 'rm -rf "${CFG_TMP}"' EXIT
 
 if [[ "${DO_FETCH}" -eq 1 ]]; then
-  curl -fsSL https://raw.githubusercontent.com/aurora-silicon/fedora-aurora/main/kernel/config -o "${CFG_TMP}/aurora-kernel.config"
-  curl -fsSL https://raw.githubusercontent.com/aurora-silicon/fedora-aurora/main/kernel/fedora.config -o "${CFG_TMP}/aurora-fedora.config"
+  curl -fsSL https://raw.githubusercontent.com/aurora-silicon/fedora-aurora/main/packages/kernel-aurora/config -o "${CFG_TMP}/aurora-kernel.config"
+  curl -fsSL https://raw.githubusercontent.com/aurora-silicon/fedora-aurora/main/packages/kernel-aurora/fedora.config -o "${CFG_TMP}/aurora-fedora.config"
   cat "${CFG_TMP}/aurora-kernel.config" "${CFG_TMP}/aurora-fedora.config" > "${CFG_TMP}/base.config"
 elif [[ -r /proc/config.gz ]]; then
   zcat /proc/config.gz > "${CFG_TMP}/base.config"
