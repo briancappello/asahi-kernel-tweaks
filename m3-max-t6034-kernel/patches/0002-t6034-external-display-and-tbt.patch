@@ -354,6 +354,36 @@ index a3f51ea8c..6ff5d72cc 100644
  	aliases {
  		sep = &sep;
  	};
+diff --git a/drivers/gpu/drm/apple/dcp-fabric.c b/drivers/gpu/drm/apple/dcp-fabric.c
+--- a/drivers/gpu/drm/apple/dcp-fabric.c
++++ b/drivers/gpu/drm/apple/dcp-fabric.c
+@@ -107,12 +107,24 @@ static bool dcp_fabric_has_block(int *cache, const char *compatible)
+ 	return has;
+ }
+ 
+-/* T6030 display crossbar: only even sources feed the DP IN pixel clocks. */
++/*
++ * T6030/T6034 display crossbar: routes on select and enables clocks on link-up;
++ * only even sources feed the DP IN pixel clocks.
++ */
+ bool dcp_fabric_t6030_xbar(void)
+ {
+ 	static int cache = -1;
++	int has = READ_ONCE(cache);
+ 
+-	return dcp_fabric_has_block(&cache, "apple,t6030-display-crossbar");
++	if (has < 0) {
++		struct device_node *np =
++			of_find_compatible_node(NULL, NULL, "apple,t6030-display-crossbar");
++
++		has = !!np || apple_dp_tunnel_m3_soc();
++		of_node_put(np);
++		WRITE_ONCE(cache, has);
++	}
++	return has;
+ }
+ 
+ /*
 diff --git a/drivers/mux/apple-display-crossbar.c b/drivers/mux/apple-display-crossbar.c
 index 556116c13..39a017521 100644
 --- a/drivers/mux/apple-display-crossbar.c

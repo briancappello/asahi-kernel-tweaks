@@ -13,19 +13,18 @@ Personal Apple Silicon Linux kernel modules, patches, and build tooling for **Fe
 
 ## Quick Start
 
-- **Apple M2 (`fairydust`) PMP memory-floor DKMS module:**
-  ```sh
-  cd m2-pmp-floor
-  sudo ./install-dkms.sh
-  ```
-  See [`m2-pmp-floor/README.md`](m2-pmp-floor/README.md).
+From the repository root, run the unified, idempotent installer — it auto-detects your Apple Silicon SoC (`apple,t6034` vs `apple,t8112`) and builds/installs the matching patchset or DKMS module:
 
-- **Apple M3 Max (`t6034`) Aurora 7.4+ custom kernel:**
-  ```sh
-  cd m3-max-t6034-kernel
-  ./build-and-install.sh
-  ```
-  See [`m3-max-t6034-kernel/README.md`](m3-max-t6034-kernel/README.md).
+```sh
+./build-and-install.sh
+```
+
+Useful flags:
+- `./build-and-install.sh --no-fetch` — offline mode (skip upstream git/config fetch on M3 Max)
+- `./build-and-install.sh --force` — force a full rebuild & reinstall even if already up to date
+- `./build-and-install.sh --target m3-max|m2` — override SoC auto-detection
+
+See [`m3-max-t6034-kernel/README.md`](m3-max-t6034-kernel/README.md) and [`m2-pmp-floor/README.md`](m2-pmp-floor/README.md) for machine-specific details and rollback/uninstall scripts.
 
 ## License
 

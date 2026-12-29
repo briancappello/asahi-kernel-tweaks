@@ -44,8 +44,11 @@ fi
 log() { echo "==> $*"; }
 
 # ---------------------------------------------------------------------------
-# 1. Sync persistent aurora-silicon/linux checkout (clone once, fetch only deltas)
+# 1. Sync persistent aurora-silicon/linux checkout (preserve mtimes when unchanged)
 # ---------------------------------------------------------------------------
+CFG_TMP="$(mktemp -d /tmp/aurora-cfg.XXXXXX)"
+trap 'rm -rf "${CFG_TMP}"' EXIT
+
 UPSTREAM_CHANGED=0
 if [[ ! -d "${LINUX_DIR}/.git" ]]; then
   log "Cloning aurora-silicon/linux (main) into ${LINUX_DIR}..."
@@ -62,28 +65,25 @@ else
     if [[ "${OLD_SHA}" != "${NEW_SHA}" ]]; then
       log "Upstream updated: ${OLD_SHA:0:9} -> ${NEW_SHA:0:9}"
       git -C "${LINUX_DIR}" reset --hard FETCH_HEAD
+      git -C "${LINUX_DIR}" clean -fd \
+        -e tools/aurora-bindgen/build \
+        -e .config \
+        arch/arm64/boot/dts/apple/ drivers/ include/ >/dev/null 2>&1 || true
       UPSTREAM_CHANGED=1
     else
-      log "Already at latest origin/main (${OLD_SHA:0:9})."
-      git -C "${LINUX_DIR}" reset --hard HEAD
+      log "Already at latest origin/main (${OLD_SHA:0:9}); preserving working tree mtimes."
     fi
   else
-    log "Using existing checkout at ${LINUX_DIR} (${OLD_SHA:0:9}, --no-fetch)."
-    git -C "${LINUX_DIR}" reset --hard HEAD
+    log "Using existing checkout at ${LINUX_DIR} (${OLD_SHA:0:9}, --no-fetch); preserving mtimes."
   fi
 fi
-
-# Remove any stale untracked files added by earlier patch runs, preserving bindgen & build objects
-git -C "${LINUX_DIR}" clean -fd \
-  -e tools/aurora-bindgen/build \
-  -e .config \
-  arch/arm64/boot/dts/apple/ drivers/ include/ >/dev/null 2>&1 || true
 
 BASE_SHA="$(git -C "${LINUX_DIR}" rev-parse HEAD)"
 log "Base commit: $(git -C "${LINUX_DIR}" log -1 --oneline)"
 
 # ---------------------------------------------------------------------------
-# 2. Apply local T6034 patches
+# 2. Stage local T6034 patches in temp dir & sync ONLY changed files
+#    (avoids resetting/re-touching unchanged patched files so Kbuild stays incremental)
 # ---------------------------------------------------------------------------
 shopt -s nullglob
 PATCHES=("${PATCH_DIR}"/*.patch)
@@ -93,17 +93,82 @@ if [[ ${#PATCHES[@]} -eq 0 ]]; then
   exit 1
 fi
 
-for p in "${PATCHES[@]}"; do
-  log "Applying $(basename "$p")..."
-  git -C "${LINUX_DIR}" apply --check "$p"
-  git -C "${LINUX_DIR}" apply "$p"
+STAGE_DIR="${CFG_TMP}/patch-stage"
+mkdir -p "${STAGE_DIR}"
+git -C "${STAGE_DIR}" init -q
+
+mapfile -t PATCH_FILES < <(
+  for p in "${PATCHES[@]}"; do
+    git -C "${LINUX_DIR}" apply --numstat "$p" | cut -f3-
+  done | sort -u
+)
+
+declare -A IN_PATCH_SET=()
+for rel in "${PATCH_FILES[@]}"; do
+  IN_PATCH_SET["${rel}"]=1
+  if git -C "${LINUX_DIR}" cat-file -e "HEAD:${rel}" 2>/dev/null; then
+    mkdir -p "${STAGE_DIR}/$(dirname "${rel}")"
+    git -C "${LINUX_DIR}" show "HEAD:${rel}" > "${STAGE_DIR}/${rel}"
+  fi
 done
 
+for p in "${PATCHES[@]}"; do
+  log "Staging $(basename "$p")..."
+  git -C "${STAGE_DIR}" apply --check "$p"
+  git -C "${STAGE_DIR}" apply "$p"
+done
+
+SYNCED_CHANGED=0
+SYNCED_UNCHANGED=0
+SYNCED_REVERTED=0
+# Revert any tracked modifications or stale untracked source files no longer in the patchset
+while IFS= read -r rel; do
+  [[ -n "${rel}" ]] || continue
+  if [[ -z "${IN_PATCH_SET["${rel}"]+x}" ]]; then
+    git -C "${LINUX_DIR}" checkout HEAD -- "${rel}"
+    SYNCED_REVERTED=$((SYNCED_REVERTED + 1))
+  fi
+done < <(git -C "${LINUX_DIR}" diff --name-only HEAD)
+
+while IFS= read -r rel; do
+  [[ -n "${rel}" ]] || continue
+  if [[ -z "${IN_PATCH_SET["${rel}"]+x}" ]]; then
+    rm -f "${LINUX_DIR}/${rel}"
+    SYNCED_REVERTED=$((SYNCED_REVERTED + 1))
+  fi
+done < <(git -C "${LINUX_DIR}" ls-files --others --exclude-standard -- \
+  arch/arm64/boot/dts/apple/ drivers/ include/)
+
+# Sync staged patch outputs into LINUX_DIR only when content differs
+for rel in "${PATCH_FILES[@]}"; do
+  if [[ -f "${STAGE_DIR}/${rel}" ]]; then
+    if [[ -f "${LINUX_DIR}/${rel}" ]] && cmp -s "${STAGE_DIR}/${rel}" "${LINUX_DIR}/${rel}"; then
+      SYNCED_UNCHANGED=$((SYNCED_UNCHANGED + 1))
+      continue
+    fi
+    mkdir -p "${LINUX_DIR}/$(dirname "${rel}")"
+    cp -a "${STAGE_DIR}/${rel}" "${LINUX_DIR}/${rel}"
+    SYNCED_CHANGED=$((SYNCED_CHANGED + 1))
+  elif [[ -e "${LINUX_DIR}/${rel}" ]]; then
+    rm -f "${LINUX_DIR}/${rel}"
+    SYNCED_CHANGED=$((SYNCED_CHANGED + 1))
+  fi
+done
+log "Patch sync complete (${SYNCED_CHANGED} updated, ${SYNCED_UNCHANGED} unchanged, ${SYNCED_REVERTED} reverted)."
+
 # ---------------------------------------------------------------------------
-# 3. Fetch/prepare config and compute content stamps (kernel vs DTB)
+# 3. Ensure aurora-bindgen, prepare normalized config (without touching .config)
+#    and compute content stamps
 # ---------------------------------------------------------------------------
-CFG_TMP="$(mktemp -d /tmp/aurora-cfg.XXXXXX)"
-trap 'rm -rf "${CFG_TMP}"' EXIT
+BINDGEN_BIN="${LINUX_DIR}/tools/aurora-bindgen/build/bin/bindgen"
+BINDGEN_MANIFEST_SHA="$(sha256sum "${LINUX_DIR}/tools/aurora-bindgen/sources.json" | awk '{print $1}')"
+BINDGEN_STAMP="${LINUX_DIR}/tools/aurora-bindgen/build/.manifest.sha256"
+if [[ ! -x "${BINDGEN_BIN}" ]] || [[ "$(cat "${BINDGEN_STAMP}" 2>/dev/null || true)" != "${BINDGEN_MANIFEST_SHA}" ]]; then
+  log "Building tools/aurora-bindgen..."
+  rm -rf "${LINUX_DIR}/tools/aurora-bindgen/build"
+  python3 "${LINUX_DIR}/tools/aurora-bindgen/build.py" --jobs "${JOBS}"
+  echo "${BINDGEN_MANIFEST_SHA}" > "${BINDGEN_STAMP}"
+fi
 
 if [[ "${DO_FETCH}" -eq 1 ]]; then
   curl -fsSL https://raw.githubusercontent.com/aurora-silicon/fedora-aurora/main/packages/kernel-aurora/config -o "${CFG_TMP}/aurora-kernel.config"
@@ -116,11 +181,47 @@ else
   exit 1
 fi
 
+apply_local_config() {
+  local cfg="$1"
+  "${LINUX_DIR}/scripts/config" --file "${cfg}" \
+    --set-str LOCALVERSION "${LOCALVER}" \
+    --disable LOCALVERSION_AUTO \
+    --disable DEBUG_INFO \
+    --disable DEBUG_INFO_DWARF5 \
+    --disable DEBUG_INFO_BTF \
+    --disable DEBUG_INFO_BTF_MODULES \
+    --enable DEBUG_INFO_NONE \
+    --enable APPLE_DISPLAY_GATE \
+    --enable APPLE_PMP \
+    --enable APPLE_PMP_REPORT \
+    --enable DRM_APPLE_AUDIO \
+    --enable DRM_APPLE_DCP_T6030_AUDIO \
+    --module DRM_ASAHI \
+    --enable DRM_ASAHI_G15 \
+    --enable ARM64_16K_PAGES \
+    --enable ARM64_CTXR_EXECMEM \
+    --enable SECURITY_SELINUX \
+    --module TYPEC_DP_ALTMODE \
+    --module MUX_APPLE_DPXBAR \
+    --module PHY_APPLE_ATC \
+    --module USB4_APPLE_SOC \
+    --module BTRFS_FS \
+    --enable NVME_APPLE \
+    --enable SPMI_APPLE \
+    --enable APPLE_DART \
+    --enable APPLE_SART \
+    --enable RUST
+}
+
+cp "${CFG_TMP}/base.config" "${CFG_TMP}/want.config"
+apply_local_config "${CFG_TMP}/want.config"
+KCONFIG_CONFIG="${CFG_TMP}/want.config" make -C "${LINUX_DIR}" LLVM=1 olddefconfig >/dev/null
+
 # Hash of everything that affects the kernel binary/modules (excluding DTS-only diffs)
-git -C "${LINUX_DIR}" add -N drivers/ include/ 2>/dev/null || true
+git -C "${LINUX_DIR}" add -N arch/arm64/boot/dts/apple/ drivers/ include/ 2>/dev/null || true
 KERNEL_CODE_HASH="$(git -C "${LINUX_DIR}" diff -- . ':!arch/arm64/boot/dts/' | sha256sum | awk '{print $1}')"
 git -C "${LINUX_DIR}" reset -q 2>/dev/null || true
-CONFIG_HASH="$(sha256sum "${CFG_TMP}/base.config" | awk '{print $1}')"
+CONFIG_HASH="$(sha256sum "${CFG_TMP}/want.config" | awk '{print $1}')"
 WANT_KERNEL_STAMP="base=${BASE_SHA} code=${KERNEL_CODE_HASH} cfg=${CONFIG_HASH} localver=${LOCALVER}"
 
 HAVE_KERNEL_STAMP=""
@@ -142,9 +243,8 @@ fi
 cd "${LINUX_DIR}"
 if [[ "${NEED_KERNEL_BUILD}" -eq 0 ]]; then
   KVER="${HAVE_KVER}"
-  if [[ ! -f .config && -r "/boot/config-${KVER}" ]]; then
-    cp "/boot/config-${KVER}" .config
-    make LLVM=1 olddefconfig >/dev/null
+  if [[ ! -f .config ]]; then
+    cp "${CFG_TMP}/want.config" .config
   fi
   log "Kernel ${KVER} is already up to date; checking ${DTB_REL}..."
   make -j"${JOBS}" LLVM=1 "${DTB_REL}" >/dev/null
@@ -172,50 +272,16 @@ DTB_EOF
 fi
 
 # ---------------------------------------------------------------------------
-# 5. Full build path: ensure aurora-bindgen, configure, build kernel+modules+dtbs
+# 5. Incremental build path: sync .config only if changed, build
 # ---------------------------------------------------------------------------
-BINDGEN_BIN="${LINUX_DIR}/tools/aurora-bindgen/build/bin/bindgen"
-BINDGEN_MANIFEST_SHA="$(sha256sum "${LINUX_DIR}/tools/aurora-bindgen/sources.json" | awk '{print $1}')"
-BINDGEN_STAMP="${LINUX_DIR}/tools/aurora-bindgen/build/.manifest.sha256"
-if [[ ! -x "${BINDGEN_BIN}" ]] || [[ "$(cat "${BINDGEN_STAMP}" 2>/dev/null || true)" != "${BINDGEN_MANIFEST_SHA}" ]]; then
-  log "Building tools/aurora-bindgen..."
-  rm -rf "${LINUX_DIR}/tools/aurora-bindgen/build"
-  python3 "${LINUX_DIR}/tools/aurora-bindgen/build.py" --jobs "${JOBS}"
-  echo "${BINDGEN_MANIFEST_SHA}" > "${BINDGEN_STAMP}"
+if [[ ! -f "${LINUX_DIR}/.config" ]] || ! cmp -s "${CFG_TMP}/want.config" "${LINUX_DIR}/.config"; then
+  log "Updating .config..."
+  cp "${CFG_TMP}/want.config" "${LINUX_DIR}/.config"
+else
+  log ".config unchanged; preserving mtime (skips Rust/bindings rebuild)."
 fi
 
-cp "${CFG_TMP}/base.config" "${LINUX_DIR}/.config"
-./scripts/config \
-  --set-str LOCALVERSION "${LOCALVER}" \
-  --disable LOCALVERSION_AUTO \
-  --disable DEBUG_INFO \
-  --disable DEBUG_INFO_DWARF5 \
-  --disable DEBUG_INFO_BTF \
-  --disable DEBUG_INFO_BTF_MODULES \
-  --enable DEBUG_INFO_NONE \
-  --enable APPLE_DISPLAY_GATE \
-  --enable APPLE_PMP \
-  --enable APPLE_PMP_REPORT \
-  --enable DRM_APPLE_AUDIO \
-  --enable DRM_APPLE_DCP_T6030_AUDIO \
-  --module DRM_ASAHI \
-  --enable DRM_ASAHI_G15 \
-  --enable ARM64_16K_PAGES \
-  --enable ARM64_CTXR_EXECMEM \
-  --enable SECURITY_SELINUX \
-  --module TYPEC_DP_ALTMODE \
-  --module MUX_APPLE_DPXBAR \
-  --module PHY_APPLE_ATC \
-  --module USB4_APPLE_SOC \
-  --module BTRFS_FS \
-  --enable NVME_APPLE \
-  --enable SPMI_APPLE \
-  --enable APPLE_DART \
-  --enable APPLE_SART \
-  --enable RUST
-
 make LLVM=1 rustavailable
-make LLVM=1 olddefconfig
 KVER="$(make LLVM=1 -s kernelrelease)"
 log "Building kernel ${KVER} (-j${JOBS})..."
 make -j"${JOBS}" LLVM=1 Image.gz modules dtbs
